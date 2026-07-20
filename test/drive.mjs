@@ -41,6 +41,24 @@ try {
   });
 
   await page.goto(`http://localhost:${PORT}`, { waitUntil: 'networkidle2' });
+
+  // ---- file loading (regression: this shipped broken on iOS once) ----
+  // Load each supported type and confirm the reader actually populates.
+  const fixtures = new URL('./fixtures/', import.meta.url).pathname;
+  for (const [file, minSpans] of [['sample.txt', 2], ['sample.md', 2], ['sample.pdf', 1]]) {
+    const input = await page.$('#file-input');
+    await input.uploadFile(fixtures + file);
+    await page.evaluate(() => document.getElementById('file-input')
+      .dispatchEvent(new Event('change', { bubbles: true })));
+    try {
+      await page.waitForFunction((f) =>
+        document.getElementById('status').textContent.includes(`loaded “${f}”`),
+        { timeout: 15000 }, file);
+    } catch { problems.push(`file load: ${file} never reached "loaded" status`); }
+    const spans = await page.evaluate(() => document.querySelectorAll('#reader span').length);
+    if (spans < minSpans) problems.push(`file load: ${file} produced ${spans} sentences (< ${minSpans})`);
+  }
+
   await page.type('#text-input', 'Hello Dani. This is the first sentence. Here is the second one.');
   await page.click('#load-btn');
   await page.waitForFunction(

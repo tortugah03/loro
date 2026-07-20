@@ -201,3 +201,37 @@ the printed URL in your desktop browser, press F12 → Application tab →
 Service Workers. Watch Loro's doorman appear. Then check the "Offline" box in
 that panel and reload — the app keeps working. You just saw what your iPhone
 will do on a plane.
+
+## Lesson 5 — the platform bites back: iPhone-only bugs (Milestone 4)
+
+Loro went live, and two bugs appeared that **only existed on iPhone** — the
+desktop and the tests were all green. This is the real lesson of shipping to a
+platform you can't run locally: *"works on my machine" is not "works."*
+
+**Bug 1 — the voice wouldn't download ("No graph in protobuf").** iOS Safari
+stores files with a *different* API than Chrome. Our downloader used
+`createWritable()`, which Safari supports late and flakily; the reliable OPFS
+write API on Safari (since 2021) is `createSyncAccessHandle()`, and it must run
+in a **Web Worker**. See `src/voice-worker.js`. We also added a *size check*
+(`voiceHealthy()`): the old code trusted that "a file exists," so a half-written
+model was never re-fetched — it failed forever. Now, too-small = re-download.
+
+**Bug 2 — files wouldn't load.** Two iOS quirks at once:
+- A `display:none` file input (the `hidden` attribute) can't be opened by a JS
+  `.click()` on iOS. Fix: a real `<label for="file-input">` opens the picker
+  *natively*, and the input is hidden with `.visually-hidden` (still rendered).
+- A narrow `accept` list makes iOS **grey out** files it can't type — `.md`
+  especially. Fix: broaden it, including `text/*`.
+
+**How we fixed bugs we couldn't reproduce:** no Mac, and Arch can't run WebKit
+(ICU version clash). So we (a) reproduced everything *reproducible* in Chromium
+to prove the parsing/logic was fine and isolate the bug to "iOS-only," (b)
+applied the known-correct iOS patterns, (c) shipped **visible on-screen errors**
+so the phone itself reported what happened, and (d) added the missing regression
+test. The file-load bug shipped because `test/drive.mjs` only ever *pasted*
+text — it never loaded a file. It does now (`test/fixtures/`). **A feature with
+no test is a feature waiting to break silently.**
+
+**Exercise 7 (platform empathy):** open Loro on your iPhone AND your desktop
+browser, side by side. Same code, same URL. Notice they can behave differently —
+that gap is where the hardest bugs live, and why we test on the real thing.

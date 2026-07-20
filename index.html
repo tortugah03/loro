@@ -26,10 +26,13 @@
       placeholder="Paste something here, then press “Load into reader”…"></textarea>
     <div class="input-buttons">
       <button id="load-btn">Load into reader</button>
-      <button id="file-btn">📄 Open file (.pdf .txt .md)</button>
-      <!-- The real file input is ugly, so it hides and the pretty button clicks
-           it for us. A very common web trick. -->
-      <input type="file" id="file-input" accept=".pdf,.txt,.md,application/pdf,text/plain" hidden />
+      <!-- iPhone Safari won't open a `display:none` file input triggered by JS.
+           The reliable pattern: a real <label> wired to the input (native tap =
+           picker, no JS), and the input hidden but STILL RENDERED (.visually-hidden,
+           not `hidden`). accept is broad — `text/*` so iOS doesn't grey out .md. -->
+      <label id="file-btn" class="btn" for="file-input">📄 Open file (.pdf .txt .md)</label>
+      <input type="file" id="file-input" class="visually-hidden"
+        accept=".pdf,.txt,.md,.markdown,.text,application/pdf,text/plain,text/markdown,text/*" />
     </div>
   </section>
 

@@ -43,7 +43,7 @@ header h1 { margin: 0; font-size: 1.6rem; }
   color: inherit;
 }
 
-button {
+button, label.btn {
   font: inherit;
   padding: 0.5rem 1rem;
   margin-top: 0.5rem;
@@ -52,10 +52,24 @@ button {
   background: var(--accent);
   color: white;
   cursor: pointer;
+  display: inline-block;
 }
 button:disabled { opacity: 0.5; cursor: wait; }
-.input-buttons { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+.input-buttons { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
 #status.error { color: #c0392b; }
+
+/* Hide the file input from view but keep it in the layout — iOS Safari won't
+   activate a `display:none` input, even via its label. This "sr-only" pattern
+   stays rendered and tappable. */
+.visually-hidden {
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
 
 /* The reading surface */
 #reader {

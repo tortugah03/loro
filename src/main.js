@@ -307,7 +307,8 @@ $('load-btn').onclick = async () => {
   }
 };
 
-$('file-btn').onclick = () => $('file-input').click();
+// No JS trigger needed: the <label for="file-input"> opens the picker natively
+// (the only pattern iOS Safari reliably honors). We just react to the choice.
 $('file-input').onchange = (e) => {
   const file = e.target.files[0];
   if (file) openFile(file);
