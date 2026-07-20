@@ -10,7 +10,7 @@ will install a service worker, which is why we don't just use a home-Wi-Fi IP.
 1. **Make a free Cloudflare account** at https://dash.cloudflare.com/sign-up
    (email + password; no card).
 
-## Then, from this folder (`~/tts-lab/loro`)
+## Then, from this folder (`~/projects/loro`)
 
 Run these in the session prompt with the `!` prefix so the output lands here:
 

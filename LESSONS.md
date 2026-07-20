@@ -40,7 +40,7 @@ updates instantly) and a bundler (`npm run build` — squashes everything into
 
 **Run it:**
 ```bash
-cd ~/tts-lab/loro && npm run dev
+cd ~/projects/loro && npm run dev
 # then open the URL it prints, paste text, Load, Play
 ```
 
