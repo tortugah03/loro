@@ -184,6 +184,11 @@ function showError(err) {
   console.error(err);
 }
 
+// Nothing fails silently: surface anything that escapes a try/catch — including
+// errors thrown out of the pdf.js worker — in the status bar.
+addEventListener('error', (e) => showError(e.error || new Error(e.message)));
+addEventListener('unhandledrejection', (e) => showError(e.reason || new Error('unhandled rejection')));
+
 // ---- 3. the reading loop ----
 async function playFrom(start) {
   const gen = ++generation;            // take a ticket: I'm the only valid loop now
