@@ -3,15 +3,17 @@
 // audio (synthesized ON THIS DEVICE by Piper-in-WebAssembly) → plays in
 // order while the matching sentence lights up.
 
+import './polyfills.js';   // MUST be first — older iOS Safari lacks Promise.withResolvers
 import * as tts from '@mintplex-labs/piper-tts-web';
-// Use pdf.js's LEGACY build, not the default. The default v6 build targets
-// only the newest browsers and calls APIs that older iPhone Safari lacks →
-// "undefined is not a function" on load (Dani's iPhone, 2026-07-20). The
-// legacy build is transpiled + polyfilled for older browsers.
+// pdf.js LEGACY build (transpiled for older browsers). Even so, v6 calls
+// Promise.withResolvers, which iPhone Safari < 17.4 doesn't have — so we run
+// the worker through our own entry (src/pdf-worker.js) that loads the polyfill
+// before pdf.js boots, and give pdf.js that worker as its port.
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
-// Vite trick: `?url` imports the FILE'S ADDRESS instead of its code —
-// pdf.js runs in its own worker thread so big PDFs never freeze the page.
-import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+// Point pdf.js at OUR worker entry (src/pdf-worker.js) — same as its own worker
+// but with the Promise.withResolvers polyfill loaded first, so older iPhone
+// Safari doesn't crash. `?worker&url` makes Vite bundle it and hand back a URL.
+import pdfWorkerUrl from './pdf-worker.js?worker&url';
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 // The voice Dani picked in the Phase 0 bake-off. ~64 MB, downloaded once,
@@ -269,16 +271,22 @@ function stop() {
 
 // ---- 4. reading real files ----
 async function extractPdfText(arrayBuffer) {
-  const pdf = await pdfjs.getDocument({ data: arrayBuffer }).promise;
-  const pages = [];
-  for (let p = 1; p <= pdf.numPages; p++) {
-    statusEl.textContent = `reading PDF… page ${p} / ${pdf.numPages}`;
-    const content = await (await pdf.getPage(p)).getTextContent();
-    // A PDF is not text — it's thousands of positioned fragments.
-    // getTextContent() hands us the fragments; we stitch them back together.
-    pages.push(content.items.map(it => it.str).join(' '));
+  const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
+  try {
+    const pdf = await loadingTask.promise;
+    const pages = [];
+    for (let p = 1; p <= pdf.numPages; p++) {
+      statusEl.textContent = `reading PDF… page ${p} / ${pdf.numPages}`;
+      const content = await (await pdf.getPage(p)).getTextContent();
+      // A PDF is not text — it's thousands of positioned fragments.
+      // getTextContent() hands us the fragments; we stitch them back together.
+      // Some items are layout markers without `.str`, so guard it.
+      pages.push(content.items.map(it => it.str ?? '').join(' '));
+    }
+    return pages.join('\n\n');
+  } finally {
+    await loadingTask.destroy();   // pdf.js manages its own worker lifecycle
   }
-  return pages.join('\n\n');
 }
 
 async function openFile(file) {
@@ -313,10 +321,10 @@ $('load-btn').onclick = async () => {
 
 // No JS trigger needed: the <label for="file-input"> opens the picker natively
 // (the only pattern iOS Safari reliably honors). We just react to the choice.
-$('file-input').onchange = (e) => {
+$('file-input').onchange = async (e) => {
   const file = e.target.files[0];
-  if (file) openFile(file);
-  e.target.value = '';                  // allow re-opening the same file
+  if (file) await openFile(file);       // finish reading before we touch the input
+  e.target.value = '';                  // then clear it, so the same file can be re-picked
 };
 
 $('play-btn').onclick = () => {
