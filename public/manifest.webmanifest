@@ -1,0 +1,14 @@
+{
+  "name": "Loro — reads to you",
+  "short_name": "Loro",
+  "description": "Offline read-aloud with synchronized highlighting. Your files never leave your device.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#faf7f0",
+  "theme_color": "#e07a3f",
+  "icons": [
+    { "src": "/icons/loro-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/loro-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

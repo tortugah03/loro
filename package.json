@@ -1,0 +1,22 @@
+{
+  "name": "loro",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Loro — the lab's offline read-aloud app. Destined for Dani's iPhone as a PWA.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test:drive": "npm run build && node test/drive.mjs"
+  },
+  "dependencies": {
+    "@mintplex-labs/piper-tts-web": "^1.0.4",
+    "pdfjs-dist": "^6.1.200"
+  },
+  "devDependencies": {
+    "@diffusionstudio/piper-wasm": "^1.0.0",
+    "puppeteer-core": "^25.3.0",
+    "vite": "^7.0.0"
+  }
+}

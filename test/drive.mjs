@@ -1,0 +1,100 @@
+// Loro's first automated test: drive the real app in a headless browser,
+// exactly like a user — paste, Load, Play — and fail loudly on any console
+// error, page crash, or failed network request. This script found the
+// 2026-07-20 silence bug (a TTS engine secretly loading from a dead CDN).
+//
+// Run with: npm run test:drive   (starts its own preview server, cleans up after)
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import puppeteer from 'puppeteer-core';
+
+const PORT = 4199;                    // own port — never collides with `npm run dev`
+const problems = [];
+let offline = false;                  // while true, failed network requests are EXPECTED
+
+// 1. start a fresh preview server for the built app
+const server = spawn('npx', ['vite', 'preview', '--port', String(PORT)],
+  { cwd: new URL('..', import.meta.url).pathname, stdio: 'ignore' });
+for (let i = 0; i < 30; i++) {
+  try { await fetch(`http://localhost:${PORT}`); break; }
+  catch { await new Promise(r => setTimeout(r, 1000)); }
+}
+
+// 2. drive the app
+const profile = mkdtempSync(join(tmpdir(), 'loro-test-'));
+const browser = await puppeteer.launch({
+  executablePath: '/usr/bin/chromium',
+  headless: 'new',
+  args: ['--no-sandbox', '--mute-audio', `--user-data-dir=${profile}`],
+});
+try {
+  const page = await browser.newPage();
+  page.on('console', m => { if (m.type() === 'error') problems.push(`console.error: ${m.text()}`); });
+  page.on('pageerror', e => problems.push(`pageerror: ${e.message}`));
+  // Offline, the service worker's network-first navigation attempt is SUPPOSED
+  // to fail before falling back to cache — so only flag network failures while
+  // we believe we're online.
+  page.on('requestfailed', r => {
+    if (!offline) problems.push(`request failed: ${r.url().slice(0, 100)}`);
+  });
+
+  await page.goto(`http://localhost:${PORT}`, { waitUntil: 'networkidle2' });
+  await page.type('#text-input', 'Hello Dani. This is the first sentence. Here is the second one.');
+  await page.click('#load-btn');
+  await page.waitForFunction(
+    () => document.getElementById('status').textContent.includes('voice ready'),
+    { timeout: 240000 });                      // first run downloads the ~64 MB voice
+
+  await page.click('#play-btn');
+  // as soon as playback starts, click the LAST sentence — the gesture that
+  // used to spawn a second reading loop racing the first (Jester finding #1)
+  await page.waitForFunction(
+    () => document.getElementById('status').textContent.startsWith('sentence'),
+    { timeout: 60000 });
+  await page.evaluate(() => document.querySelectorAll('#reader span')[2].click());
+
+  // success = the reader jumps to sentence 3, finishes it, and the button
+  // resets — exactly one loop surviving, no console errors along the way
+  await page.waitForFunction(
+    () => document.getElementById('status').textContent.includes('sentence 3 / 3')
+       && document.getElementById('play-btn').textContent.includes('Play'),
+    { timeout: 60000 });
+
+  // ---- the airplane-mode litmus (Milestone 3) ----
+  // By now the service worker is registered and — because we just read aloud —
+  // the WASM engine chunks have flowed through it into the cache. The voice is
+  // in OPFS. So Loro should survive a full network blackout.
+  await page.waitForFunction(
+    () => navigator.serviceWorker.controller !== null, { timeout: 15000 });
+
+  offline = true;
+  await page.setOfflineMode(true);           // ✈️ cut every network request
+  await page.reload({ waitUntil: 'domcontentloaded' });
+
+  // the reqfail listener would already have flagged any asset that tried the
+  // network and failed; now prove the app still WORKS end to end while offline
+  await page.type('#text-input', 'Offline test. The parrot still speaks.');
+  await page.click('#load-btn');
+  await page.click('#play-btn');
+  await page.waitForFunction(
+    () => document.getElementById('status').textContent.includes('sentence 2 / 2')
+       && document.getElementById('play-btn').textContent.includes('Play'),
+    { timeout: 60000 });
+  await page.setOfflineMode(false);
+  offline = false;
+} catch (err) {
+  problems.push(`drive failed: ${err.message}`);
+} finally {
+  await browser.close();
+  server.kill();
+  rmSync(profile, { recursive: true, force: true });
+}
+
+if (problems.length) {
+  console.error('❌ Loro drive test FAILED:');
+  problems.forEach(p => console.error('  - ' + p));
+  process.exit(1);
+}
+console.log('✅ Loro drive test passed: loaded, synthesized, played to the end, console clean.');

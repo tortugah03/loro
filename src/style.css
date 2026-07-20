@@ -1,0 +1,83 @@
+/* Loro's clothes. One rule of thumb: the reading surface is the hero,
+   everything else stays quiet. */
+
+:root {
+  --bg: #faf7f0;
+  --ink: #2b2b2b;
+  --accent: #e07a3f;          /* parrot-beak orange */
+  --highlight: #ffe9a8;       /* the moving sun-patch that follows the voice */
+  --muted: #8a8578;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1d1f24;
+    --ink: #e8e4da;
+    --accent: #ff9d5c;
+    --highlight: #4a3f1e;
+    --muted: #7a766c;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0 auto;
+  max-width: 46rem;
+  padding: 1.5rem 1.25rem 6rem;   /* bottom padding so controls never cover text */
+  font-family: Georgia, 'Times New Roman', serif;
+  background: var(--bg);
+  color: var(--ink);
+}
+
+header h1 { margin: 0; font-size: 1.6rem; }
+.tagline { margin: 0.1rem 0 1.2rem; color: var(--muted); font-style: italic; }
+
+#text-input {
+  width: 100%;
+  font: inherit;
+  padding: 0.75rem;
+  border: 1px solid var(--muted);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+}
+
+button {
+  font: inherit;
+  padding: 0.5rem 1rem;
+  margin-top: 0.5rem;
+  border: none;
+  border-radius: 8px;
+  background: var(--accent);
+  color: white;
+  cursor: pointer;
+}
+button:disabled { opacity: 0.5; cursor: wait; }
+.input-buttons { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+#status.error { color: #c0392b; }
+
+/* The reading surface */
+#reader {
+  font-size: 1.15rem;
+  line-height: 1.8;
+  margin-top: 1.5rem;
+}
+
+/* Every sentence is a span; the one being spoken wears the highlight. */
+#reader span { border-radius: 4px; transition: background 0.15s; }
+#reader span.speaking { background: var(--highlight); }
+
+/* The player bar */
+#controls {
+  position: fixed;
+  bottom: 0; left: 0; right: 0;
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  padding: 0.75rem 1.25rem;
+  background: var(--bg);
+  border-top: 1px solid var(--muted);
+}
+#controls button { margin-top: 0; }
+#status { margin-left: auto; color: var(--muted); font-size: 0.85rem; }

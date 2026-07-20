@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Loro 🦜</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🦜</text></svg>" />
+  <!-- PWA papers: the manifest is the app's passport (name, icon, fullscreen),
+       the apple-touch-icon is what iOS puts on the home screen. -->
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <meta name="theme-color" content="#e07a3f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <header>
+    <h1>Loro 🦜</h1>
+    <p class="tagline">reads to you — offline, yours</p>
+  </header>
+
+  <!-- Step 1: where text comes in — paste it, or open a real file. -->
+  <section id="input-area">
+    <textarea id="text-input" rows="6"
+      placeholder="Paste something here, then press “Load into reader”…"></textarea>
+    <div class="input-buttons">
+      <button id="load-btn">Load into reader</button>
+      <button id="file-btn">📄 Open file (.pdf .txt .md)</button>
+      <!-- The real file input is ugly, so it hides and the pretty button clicks
+           it for us. A very common web trick. -->
+      <input type="file" id="file-input" accept=".pdf,.txt,.md,application/pdf,text/plain" hidden />
+    </div>
+  </section>
+
+  <!-- Step 2: the reading surface. main.js fills this with one <span> per sentence. -->
+  <section id="reader" hidden></section>
+
+  <!-- Step 3: the controls. Fixed at the bottom, like a music player. -->
+  <footer id="controls" hidden>
+    <button id="play-btn">▶ Play</button>
+    <button id="stop-btn">■ Stop</button>
+    <button id="speed-btn" title="cycle speed">1×</button>
+    <button id="voice-btn" title="re-download the voice (recovery)">🔁</button>
+    <span id="status">voice not ready</span>
+  </footer>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

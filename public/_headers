@@ -1,0 +1,11 @@
+# Cloudflare Pages headers.
+# Fingerprinted assets (Vite hashes their names) never change — cache them hard.
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/wasm/*
+  Cache-Control: public, max-age=31536000, immutable
+
+# The service worker must always be re-checked, never cached, or users get
+# stuck on an old doorman that serves old code.
+/sw.js
+  Cache-Control: no-cache
