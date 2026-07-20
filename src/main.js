@@ -80,57 +80,83 @@ function loadText(text) {
 }
 
 // ---- 2. making sure the voice + engine exist on this device ----
-// We do NOT use the library's tts.download(): it fires its file write without
-// awaiting it, so it says "done" while 63 MB are still being flushed to disk —
-// and reading the half-written model crashes the engine ("No graph was found
-// in the protobuf"). Found 2026-07-20 by our drive test, on fresh profiles
-// only. This is the same download, with the await the library forgot.
-async function downloadVoice(voiceId, onProgress) {
-  const path = tts.PATH_MAP[voiceId];
-  for (const url of [`${tts.HF_BASE}/${path}`, `${tts.HF_BASE}/${path}.json`]) {
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`voice download failed: HTTP ${res.status}`);
+// The model is ~63 MB. Two ways it goes wrong across browsers, both fixed here:
+//   • the library's tts.download() doesn't await its OPFS write (half-written
+//     model → "No graph in protobuf"); and its main-thread createWritable() is
+//     flaky on iOS Safari specifically.
+//   • so we download in a Web Worker using createSyncAccessHandle() — the OPFS
+//     write API Safari has supported reliably since 2021 — and VERIFY the byte
+//     count. See src/voice-worker.js.
+const MODEL_MIN_BYTES = 60_000_000;    // real model ≈ 63.2 MB; anything smaller is corrupt
 
-    // read the body chunk by chunk so we can show a real progress bar
-    const total = Number(res.headers.get('Content-Length')) || 0;
-    const reader = res.body.getReader();
-    const chunks = [];
-    let loaded = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(value);
-      loaded += value.length;
-      if (onProgress && url.endsWith('.onnx')) onProgress({ total, loaded });
+function voiceFileName() {
+  return tts.PATH_MAP[VOICE].split('/').pop();          // e.g. en_US-lessac-medium.onnx
+}
+
+// Is a COMPLETE, usable model already on this device? (Not just "a file exists"
+// — that was the bug: a truncated file exists, so we skipped re-downloading it
+// and then crashed forever. Now we check the size.)
+async function voiceHealthy() {
+  try {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('piper');
+    const size = (await (await dir.getFileHandle(voiceFileName())).getFile()).size;
+    return size >= MODEL_MIN_BYTES;
+  } catch { return false; }
+}
+
+// Silently delete the stored voice (ignores "not there" — unlike tts.remove(),
+// which logs a NotFoundError to the console on a fresh device).
+async function wipeVoice() {
+  try {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('piper');
+    for (const n of [voiceFileName(), `${voiceFileName()}.json`]) {
+      await dir.removeEntry(n).catch(() => {});
     }
+  } catch { /* no piper/ dir yet — nothing to wipe */ }
+}
 
-    // write into OPFS exactly where the library expects to find it
-    const dir = await (await navigator.storage.getDirectory())
-      .getDirectoryHandle('piper', { create: true });
-    const handle = await dir.getFileHandle(url.split('/').pop(), { create: true });
-    const writable = await handle.createWritable();
-    await writable.write(new Blob(chunks));
-    await writable.close();            // ← the await the library forgot
-  }
+function downloadVoiceInWorker(onProgress) {
+  const path = tts.PATH_MAP[VOICE];
+  const files = [
+    { url: `${tts.HF_BASE}/${path}`, name: voiceFileName(), onnx: true },
+    { url: `${tts.HF_BASE}/${path}.json`, name: `${voiceFileName()}.json`, onnx: false },
+  ];
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./voice-worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'progress') onProgress?.(m);
+      else if (m.type === 'done') { worker.terminate(); resolve(); }
+      else if (m.type === 'error') { worker.terminate(); reject(new Error(m.message)); }
+    };
+    worker.onerror = (e) => { worker.terminate(); reject(new Error(e.message || 'voice worker failed')); };
+    worker.postMessage({ files });
+  });
 }
 
 // Single-flight: no matter how many buttons get clicked during the first-run
 // download, only ONE download/session-setup ever runs (Jester finding #2 —
-// two concurrent writers on the same OPFS file would re-create the very
-// corruption bug we fixed above). On failure we clear the slot so a retry
-// can start clean.
+// two concurrent writers on the same OPFS file would corrupt it). On failure
+// we clear the slot so a retry can start clean.
 let voiceReady = null;
 function ensureVoice() {
   voiceReady ??= (async () => {
-    const have = await tts.stored();
-    if (!have.includes(VOICE)) {
+    if (!(await voiceHealthy())) {
       statusEl.textContent = 'downloading voice…';
-      await downloadVoice(VOICE, (p) => {
-        statusEl.textContent =
-          `downloading voice… ${Math.round(p.loaded * 100 / p.total)}%`;
+      await downloadVoiceInWorker((p) => {      // worker truncates the file, so no pre-wipe needed
+        statusEl.textContent = p.total
+          ? `downloading voice… ${Math.round(p.loaded * 100 / p.total)}%`
+          : `downloading voice… ${(p.loaded / 1e6).toFixed(0)} MB`;
       });
+      if (!(await voiceHealthy())) throw new Error('voice download incomplete — tap 🔁 to retry');
     }
-    session = await tts.TtsSession.create({ voiceId: VOICE, wasmPaths: WASM_PATHS });
+    // If the model is on disk but somehow still unreadable, wipe once and retry.
+    try {
+      session = await tts.TtsSession.create({ voiceId: VOICE, wasmPaths: WASM_PATHS });
+    } catch (err) {
+      await wipeVoice();
+      throw new Error(`voice unreadable (${err.message}) — tap 🔁 to re-download`);
+    }
   })().catch((err) => { voiceReady = null; throw err; });
   return voiceReady;
 }
@@ -310,7 +336,7 @@ $('voice-btn').onclick = async () => {
   voiceReady = null;
   session = null;
   try {
-    await tts.remove(VOICE);
+    await wipeVoice();
     await ensureVoice();
     statusEl.textContent = 'voice ready';
   } catch (err) {

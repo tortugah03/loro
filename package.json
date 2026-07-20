@@ -16,6 +16,7 @@
   },
   "devDependencies": {
     "@diffusionstudio/piper-wasm": "^1.0.0",
+    "playwright-core": "^1.61.1",
     "puppeteer-core": "^25.3.0",
     "vite": "^7.0.0"
   }
