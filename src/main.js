@@ -4,10 +4,14 @@
 // order while the matching sentence lights up.
 
 import * as tts from '@mintplex-labs/piper-tts-web';
-import * as pdfjs from 'pdfjs-dist';
+// Use pdf.js's LEGACY build, not the default. The default v6 build targets
+// only the newest browsers and calls APIs that older iPhone Safari lacks →
+// "undefined is not a function" on load (Dani's iPhone, 2026-07-20). The
+// legacy build is transpiled + polyfilled for older browsers.
+import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 // Vite trick: `?url` imports the FILE'S ADDRESS instead of its code —
 // pdf.js runs in its own worker thread so big PDFs never freeze the page.
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 // The voice Dani picked in the Phase 0 bake-off. ~64 MB, downloaded once,
