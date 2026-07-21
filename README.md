@@ -24,6 +24,10 @@ npm run test:drive   # headless end-to-end test incl. an offline litmus
 
 See [DEPLOY.md](./DEPLOY.md). Short version: `dist/` is static files — host it
 anywhere with HTTPS. Cloudflare Pages is the paved path.
+Even Shorter version Tell your Claude Code to build it:
+```
+Claude build and setup the following repo https://github.com/tortugah03/loro.git
+```
 
 ## The story of how it was built
 
