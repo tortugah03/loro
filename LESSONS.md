@@ -235,3 +235,98 @@ no test is a feature waiting to break silently.**
 **Exercise 7 (platform empathy):** open Loro on your iPhone AND your desktop
 browser, side by side. Same code, same URL. Notice they can behave differently —
 that gap is where the hardest bugs live, and why we test on the real thing.
+
+## Lesson 6 — the bug that took a research agent (the iPhone PDF saga)
+
+PDFs loaded on desktop but threw `undefined is not a function` on the iPhone.
+This one took **five wrong fixes** before the right one — and the wrong turns
+are the lesson.
+
+**What I tried and why each failed:**
+1. *Switch to pdf.js "legacy" build* — legacy only transpiles new **syntax**
+   into old syntax. It does nothing for missing **browser features**. Wrong tool.
+2. *Polyfill `Promise.withResolvers`* — a real missing-API pattern, but the
+   wrong API: iOS 18.6 already has it. I pattern-matched instead of confirming.
+3. *Blame the file being too big, the file picker, the worker MIME* — guesses,
+   each cheap to disprove, none the cause.
+
+**How it actually got solved — two moves that should've come first:**
+- **Research the exact error string.** A research agent searched the pdf.js bug
+  tracker and found the pattern: pdf.js uses `for await (const x of stream)`,
+  and **WebKit/Safari has never implemented async iteration of `ReadableStream`**
+  — not on any iPhone, ever, including the newest iOS. Chrome and Firefox added
+  it years ago; Apple didn't. That single fact explains every symptom at once.
+- **Turn the unreachable device into the instrument.** We couldn't run Safari on
+  the Linux dev machine, so we shipped a *diagnostic build*: un-minified, with an
+  on-screen panel that printed the full error + stack. Dani read it back:
+  `undefined is not a function (near '...value of readableStream...')` — the
+  smoking gun, `for await (value of readableStream)`, verbatim.
+
+**The fix** (`src/polyfills.js`): a ~12-line shim that adds
+`ReadableStream.prototype[Symbol.asyncIterator]`, loaded before pdf.js in **both**
+the main thread and the worker. It's guarded (`if (!...asyncIterator)`), so on
+browsers that already have it, it does nothing.
+
+**The meta-lesson — the order was backwards.** When a bug only happens on a
+platform you can't run, the *first* two moves are: (1) get the real error off the
+real device (instrument it), and (2) research that exact error — someone has
+almost certainly hit it. Guessing fixes is the slow path; I did five of them.
+Do the research and the instrumentation first. That's the whole lesson.
+
+**Exercise 8 (read the shim):** open `src/polyfills.js` and read the
+ReadableStream block. Why does it define `.values()` AND assign it to
+`[Symbol.asyncIterator]`? (Hint: `for await...of` looks up `[Symbol.asyncIterator]`;
+`.values()` is the public name for the same thing.) You are looking at the exact
+code that makes every iPhone in the world able to read a PDF in this app.
+
+## Lesson 7 — nice files, EPUB, and finding the *right* order (books milestone)
+
+Two things happened here: we made loaded files look like real documents
+(headings, paragraphs, lists — not a wall of text), and we added **EPUB** so Loro
+reads whole books. The lesson isn't the features — it's how we **ordered** them.
+
+**Find the shared shape before you build.** The naive plan was "add markdown
+rendering, then add epub." But look at what those formats actually are:
+
+```
+.md    →  markdownToHtml()  ─┐
+.epub  →  unzip chapters     ┼─→  domToBlocks()  →  renderBlocks()  →  the reader
+.txt   →  textToBlocks()    ─┘        (HTML)          (blocks)
+.pdf   →  extractText → textToBlocks ─┘
+```
+
+An `.epub` is a **ZIP of HTML chapters**; markdown **compiles to HTML**. Both end
+up as HTML. So instead of two separate features, we found ONE keystone — a "block
+model" (`{ tag, text }`) with a single renderer — and made every format a short
+*pipe* into it. That reordered the work into **A** (the renderer), **B** (markdown
+→ it), **C** (epub → it). Because of that, EPUB was ~40 lines: it reused the exact
+`domToBlocks` markdown already needed and the exact `renderBlocks` plain text
+already used. **When two tasks feel separate, look for the shape they share —
+building that shape once is the whole game.**
+
+Two more things worth keeping:
+- **Read-aloud apps normalise inline styling on purpose.** We keep *structure*
+  (headings/lists/paragraphs — that helps reading and navigation) but flatten
+  bold/italic to clean words. Highlighting works on sentences; fighting to keep
+  every `<strong>` inside a sentence span buys nothing for a reader and costs a
+  lot of complexity. Knowing what NOT to build is a skill.
+- **Parse untrusted files safely by construction.** A stranger's `.md` or `.epub`
+  could contain `<script>`. We never `innerHTML` their bytes — `DOMParser` never
+  runs scripts, and `domToBlocks` only reads `.textContent`. Safe because of *how*
+  we read it, not because we trust the file.
+
+**And the bug that wasted an hour: the deploy that "succeeded" but changed
+nothing.** After shipping, Dani said "everything looks the same." It wasn't a
+code bug — `wrangler pages deploy`, run inside a git repo, silently used our local
+branch `master` as the deploy branch. This project's **production branch is
+`main`**, so the deploy became a *Preview* and the real URL kept serving the old
+build. The tell: a "Success!" message and an unchanged app. The fix:
+`--branch=main`. The method that found it (straight from the debugging playbook):
+**observe the real thing, don't guess** — we `curl`ed the production URL and the
+deploy URL side by side and *saw* two different JS bundle hashes. See `DEPLOY.md`
+for the guardrail.
+
+**Exercise 9 (add a format):** FictionBook (`.fb2`) is just XML with
+`<section>`/`<p>`/`<title>` tags. Sketch how you'd add it. (Answer: one more
+branch in `openFile` that parses the XML and maps its tags to our blocks — you do
+**not** touch `renderBlocks`. That's the payoff of the block model.)

@@ -45,7 +45,7 @@ try {
   // ---- file loading (regression: this shipped broken on iOS once) ----
   // Load each supported type and confirm the reader actually populates.
   const fixtures = new URL('./fixtures/', import.meta.url).pathname;
-  for (const [file, minSpans] of [['sample.txt', 2], ['sample.md', 2], ['sample.pdf', 1]]) {
+  for (const [file, minSpans] of [['sample.txt', 2], ['sample.md', 2], ['sample.pdf', 1], ['sample.epub', 2]]) {
     const input = await page.$('#file-input');
     await input.uploadFile(fixtures + file);
     await page.evaluate(() => document.getElementById('file-input')
@@ -57,6 +57,28 @@ try {
     } catch { problems.push(`file load: ${file} never reached "loaded" status`); }
     const spans = await page.evaluate(() => document.querySelectorAll('#reader span').length);
     if (spans < minSpans) problems.push(`file load: ${file} produced ${spans} sentences (< ${minSpans})`);
+
+    // Markdown must render as structure, not read its own syntax aloud:
+    // the reader text should carry no raw "**" or leading "# ", and the
+    // heading/list should have produced real <h1>/<ul> elements.
+    if (file === 'sample.md') {
+      const md = await page.evaluate(() => ({
+        text: document.getElementById('reader').textContent,
+        structure: !!document.querySelector('#reader h1') && !!document.querySelector('#reader ul li'),
+      }));
+      if (/\*\*|(^|\s)#\s/.test(md.text)) problems.push('markdown: raw syntax leaked into the reader');
+      if (!md.structure) problems.push('markdown: heading/list did not render as <h1>/<ul>');
+    }
+
+    // EPUB must unzip, follow the spine, and render the chapter with its heading.
+    if (file === 'sample.epub') {
+      const ok = await page.evaluate(() => {
+        const h1 = document.querySelector('#reader h1');
+        return !!h1 && h1.textContent.includes('Chapter One')
+          && document.getElementById('reader').textContent.includes('read aloud');
+      });
+      if (!ok) problems.push('epub: chapter heading/body did not render');
+    }
   }
 
   await page.type('#text-input', 'Hello Dani. This is the first sentence. Here is the second one.');

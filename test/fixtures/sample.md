@@ -1,3 +1,6 @@
-# Sample
+# Sample Heading
 
-Markdown loads. Second sentence here.
+Markdown **loads** correctly. Second sentence here.
+
+- First item
+- Second item

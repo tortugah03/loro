@@ -78,9 +78,27 @@ button:disabled { opacity: 0.5; cursor: wait; }
   margin-top: 1.5rem;
 }
 
-/* Every sentence is a span; the one being spoken wears the highlight. */
-#reader span { border-radius: 4px; transition: background 0.15s; }
-#reader span.speaking { background: var(--highlight); }
+/* Document structure — headings, paragraphs, lists, quotes — so a file reads
+   like a real book, not a wall of text. Every format renders into these. */
+#reader p { margin: 0 0 1.1rem; }
+#reader h1, #reader h2, #reader h3 { line-height: 1.3; margin: 1.5rem 0 0.6rem; }
+#reader h1 { font-size: 1.5rem; }
+#reader h2 { font-size: 1.28rem; }
+#reader h3 { font-size: 1.1rem; }
+#reader ul { margin: 0 0 1.1rem; padding-left: 1.4rem; }
+#reader li { margin: 0.25rem 0; }
+#reader blockquote {
+  margin: 0 0 1.1rem;
+  padding-left: 1rem;
+  border-left: 3px solid var(--muted);
+  color: var(--muted);
+  font-style: italic;
+}
+
+/* Every sentence is a span; the one being spoken wears the highlight.
+   Sentences are clickable (jump-to-here), so show a pointer cursor. */
+#reader .sentence { border-radius: 4px; transition: background 0.15s; cursor: pointer; }
+#reader .sentence.speaking { background: var(--highlight); }
 
 /* The player bar */
 #controls {

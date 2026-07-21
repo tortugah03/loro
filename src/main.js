@@ -15,6 +15,10 @@ import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
 // Safari doesn't crash. `?worker&url` makes Vite bundle it and hand back a URL.
 import pdfWorkerUrl from './pdf-worker.js?worker&url';
 pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+// fflate: a tiny (~8 KB) unzip library. An .epub is a ZIP of HTML chapters, and
+// browsers have no built-in unzip — this fills that one gap. We only decompress
+// the text files inside, never the images/fonts, to stay light on phone memory.
+import { unzipSync, strFromU8 } from 'fflate';
 
 // The voice Dani picked in the Phase 0 bake-off. ~64 MB, downloaded once,
 // then stored in the browser's private file system (OPFS) — offline forever.
@@ -65,24 +69,210 @@ function splitSentences(text) {
   return out.filter(s => s.trim());
 }
 
-function loadText(text) {
+// A "block" is one structural chunk of a document — a paragraph, a heading, a
+// list item. EVERY source (plain text, markdown, epub) boils down to a list of
+// these: { tag, text }. renderBlocks() is the single place that turns that list
+// into the reader, so all three formats share one renderer. This is the keystone.
+const BLOCK_TAGS = new Set(['h1', 'h2', 'h3', 'p', 'li', 'blockquote']);
+
+function renderBlocks(blocks) {
   stop();                  // never let an old reading loop outlive its text
-  sentences = splitSentences(text);
+  sentences = [];          // flat list across all blocks (audio indexes by this)
+  readerEl.innerHTML = '';
+
+  let list = null;         // consecutive <li> blocks share one <ul>
+  for (const b of blocks) {
+    const text = (b.text || '').trim();
+    if (!text) continue;
+    const tag = BLOCK_TAGS.has(b.tag) ? b.tag : 'p';   // unknown tag → plain paragraph
+
+    if (tag === 'li') {
+      if (!list) { list = document.createElement('ul'); readerEl.appendChild(list); }
+    } else {
+      list = null;         // a non-list block ends the current list
+    }
+
+    const el = document.createElement(tag);
+    // Split the block into sentences, each a highlightable + clickable span.
+    for (const s of splitSentences(text)) {
+      const i = sentences.length;          // this sentence's global index
+      sentences.push(s);
+      const span = document.createElement('span');
+      span.className = 'sentence';
+      span.textContent = s;
+      // Click a sentence to start reading from there — Speechify does this too.
+      span.onclick = () => { stop(); unlockAudio(); playFrom(i); };
+      el.appendChild(span);
+    }
+    (list || readerEl).appendChild(el);
+  }
+
   audioCache = new Array(sentences.length);
   current = -1;
-
-  // One <span> per sentence so we can highlight them individually.
-  readerEl.innerHTML = '';
-  sentences.forEach((s, i) => {
-    const span = document.createElement('span');
-    span.textContent = s;
-    // Click a sentence to start reading from there — Speechify does this too.
-    span.onclick = () => { stop(); unlockAudio(); playFrom(i); };
-    readerEl.appendChild(span);
-  });
-
   readerEl.hidden = false;
   $('controls').hidden = false;
+}
+
+// Plain text (.txt, and the text pdf.js hands us from a PDF) has no structure of
+// its own, so we infer paragraphs from blank lines and un-wrap soft line breaks.
+function textToBlocks(text) {
+  return text
+    .split(/\n\s*\n+/)                              // blank line = paragraph break
+    .map(p => p.replace(/\s*\n\s*/g, ' ').trim())   // un-wrap lines within a paragraph
+    .filter(Boolean)
+    .map(t => ({ tag: 'p', text: t }));
+}
+
+function loadText(text) {
+  renderBlocks(textToBlocks(text));
+}
+
+// ---- 1b. structured formats → blocks ----
+// The SHARED walker. An .epub chapter is XHTML; markdown compiles to HTML. Both
+// become a DOM, and this turns a DOM into our block list. It keeps only the
+// blocks we read (headings, paragraphs, list items, quotes) and takes their
+// clean text — scripts, styles and unknown wrappers are simply walked past.
+const HTML_BLOCK_MAP = {
+  H1: 'h1', H2: 'h2', H3: 'h3', H4: 'h3', H5: 'h3', H6: 'h3',
+  P: 'p', LI: 'li', BLOCKQUOTE: 'blockquote',
+};
+const HTML_BLOCK_SELECTOR = 'h1,h2,h3,h4,h5,h6,p,li,blockquote';
+
+function domToBlocks(root) {
+  const blocks = [];
+  (function walk(node) {
+    for (const el of node.children) {
+      const tag = HTML_BLOCK_MAP[el.tagName.toUpperCase()];
+      // A block with no block-level descendants is a "leaf" — take its text.
+      // A block that CONTAINS sub-blocks (blockquote>p, li>ul) or a plain
+      // container (div/section) we recurse into, to reach the real leaves.
+      if (tag && !el.querySelector(HTML_BLOCK_SELECTOR)) {
+        const text = el.textContent.replace(/\s+/g, ' ').trim();
+        if (text) blocks.push({ tag, text });
+      } else {
+        walk(el);
+      }
+    }
+  })(root);
+  return blocks;
+}
+
+function htmlToBlocks(html) {
+  // DOMParser never runs scripts, and domToBlocks only reads textContent — so
+  // even a hostile file can't execute anything. Safe by construction.
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  return domToBlocks(doc.body);
+}
+
+// A tiny, safe Markdown → HTML compiler. We escape HTML first (so a literal
+// "<b>" in the file shows as text, never as a tag), then translate the markdown
+// we care about. Inline marks become <strong>/<em>/… — domToBlocks later flattens
+// them to clean words, so Piper reads "bold", not "star star bold".
+function escapeHtml(s) {
+  return s.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+}
+function inlineMd(escaped) {
+  return escaped
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')             // image → its alt text
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '<a>$1</a>')       // link → just the text
+    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/__([^_]+)__/g, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+    .replace(/`([^`]+)`/g, '<code>$1</code>');
+}
+function markdownToHtml(md) {
+  const lines = md.replace(/\r\n?/g, '\n').split('\n');
+  const html = [];
+  let para = [], inList = false, inCode = false;
+  const flushPara = () => { if (para.length) { html.push(`<p>${inlineMd(para.join(' '))}</p>`); para = []; } };
+  const closeList = () => { if (inList) { html.push('</ul>'); inList = false; } };
+
+  for (const line of lines) {
+    if (/^\s*```/.test(line)) {                 // ``` fence: flip code mode
+      if (inCode) inCode = false; else { flushPara(); closeList(); inCode = true; }
+      continue;
+    }
+    if (inCode) { para.push(escapeHtml(line)); continue; }
+
+    const t = line.trim();
+    if (!t) { flushPara(); closeList(); continue; }        // blank line = break
+
+    let m;
+    if ((m = t.match(/^(#{1,6})\s+(.*)$/))) {              // # heading
+      flushPara(); closeList();
+      const level = Math.min(m[1].length, 3);
+      html.push(`<h${level}>${inlineMd(escapeHtml(m[2]))}</h${level}>`);
+    } else if ((m = t.match(/^>\s?(.*)$/))) {              // > quote
+      flushPara(); closeList();
+      html.push(`<blockquote>${inlineMd(escapeHtml(m[1]))}</blockquote>`);
+    } else if ((m = t.match(/^(?:[-*+]|\d+\.)\s+(.*)$/))) { // - / 1. list item
+      flushPara();
+      if (!inList) { html.push('<ul>'); inList = true; }
+      html.push(`<li>${inlineMd(escapeHtml(m[1]))}</li>`);
+    } else {                                                // plain line of a paragraph
+      closeList();
+      para.push(escapeHtml(t));
+    }
+  }
+  flushPara(); closeList();
+  return html.join('\n');
+}
+
+// ---- 1c. EPUB → blocks ----
+// An .epub is a ZIP with a trail of breadcrumbs:
+//   META-INF/container.xml  →  names the .opf "package" file
+//   the .opf                →  <manifest> (id → file) + <spine> (the reading ORDER)
+//   each spine item         →  an XHTML chapter (which domToBlocks already reads)
+// We follow that trail, stitch the chapters in spine order, and hand back blocks.
+
+// XML helper: find elements by their local name, ignoring any namespace prefix
+// (.opf files sometimes use <opf:item>, sometimes <item> — this handles both).
+const byLocal = (root, name) =>
+  [...root.getElementsByTagName('*')].filter(e => e.localName?.toLowerCase() === name);
+
+// Join a chapter href onto the .opf's folder and normalise ".." / "." segments,
+// so "OEBPS/" + "../text/ch1.xhtml" resolves to the real ZIP entry name.
+function resolveZipPath(baseDir, href) {
+  const parts = (baseDir + decodeURIComponent(href.split('#')[0])).split('/');
+  const out = [];
+  for (const p of parts) {
+    if (p === '..') out.pop();
+    else if (p && p !== '.') out.push(p);
+  }
+  return out.join('/');
+}
+
+function extractEpub(arrayBuffer) {
+  // Decompress only the text entries (xhtml/html/xml/opf/ncx) — skip images and
+  // fonts so a picture-heavy book doesn't blow up memory on the phone.
+  const files = unzipSync(new Uint8Array(arrayBuffer), {
+    filter: (f) => /\.(x?html?|xml|opf|ncx)$/i.test(f.name),
+  });
+  const read = (path) => (files[path] ? strFromU8(files[path]) : null);
+  const parseXml = (s) => new DOMParser().parseFromString(s, 'application/xml');
+
+  const containerXml = read('META-INF/container.xml');
+  if (!containerXml) throw new Error('not a valid EPUB (no container.xml)');
+  const opfPath = byLocal(parseXml(containerXml), 'rootfile')[0]?.getAttribute('full-path');
+  if (!opfPath || !read(opfPath)) throw new Error('EPUB has no readable package file');
+
+  const opf = parseXml(read(opfPath));
+  const manifest = {};                       // id → href
+  for (const item of byLocal(opf, 'item')) manifest[item.getAttribute('id')] = item.getAttribute('href');
+  const opfDir = opfPath.replace(/[^/]*$/, '');   // folder the .opf lives in
+
+  const blocks = [];
+  for (const ref of byLocal(opf, 'itemref')) {    // <spine> = reading order
+    const href = manifest[ref.getAttribute('idref')];
+    if (!href) continue;
+    const chapter = read(resolveZipPath(opfDir, href));
+    if (!chapter) continue;
+    // Parse chapters as HTML (lenient) and reuse the same walker as markdown.
+    const doc = new DOMParser().parseFromString(chapter, 'text/html');
+    blocks.push(...domToBlocks(doc.body));
+  }
+  if (!blocks.length) throw new Error('no readable text found in this EPUB');
+  return blocks;
 }
 
 // ---- 2. making sure the voice + engine exist on this device ----
@@ -254,9 +444,12 @@ function unlockAudio() {
 }
 
 function highlight(i) {
-  readerEl.querySelectorAll('span').forEach((el, j) =>
-    el.classList.toggle('speaking', j === i));
-  readerEl.children[i]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  // Sentences now live INSIDE paragraph blocks, so we can't index children
+  // directly — we grab every .sentence span in document order (which matches
+  // the flat `sentences` array) and light up number i.
+  const spans = readerEl.querySelectorAll('.sentence');
+  spans.forEach((el, j) => el.classList.toggle('speaking', j === i));
+  spans[i]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 
 // Pause keeps `current` (resume restarts the sentence — by design);
@@ -271,7 +464,7 @@ function pause() {
 
 function stop() {
   pause();
-  readerEl.querySelectorAll('span').forEach(el => el.classList.remove('speaking'));
+  readerEl.querySelectorAll('.sentence').forEach(el => el.classList.remove('speaking'));
 }
 
 // ---- 4. reading real files ----
@@ -296,12 +489,22 @@ async function extractPdfText(arrayBuffer) {
 
 async function openFile(file) {
   statusEl.classList.remove('error');
+  const name = file.name.toLowerCase();
   try {
-    const text = file.name.toLowerCase().endsWith('.pdf')
-      ? await extractPdfText(await file.arrayBuffer())
-      : await file.text();              // .txt and .md are already just text
-    if (!text.trim()) throw new Error('no readable text found in this file');
-    loadText(text);
+    // Each format's only job is to produce a block list; renderBlocks does the
+    // rest. Adding .epub later is just one more branch here.
+    let blocks;
+    if (name.endsWith('.pdf')) {
+      blocks = textToBlocks(await extractPdfText(await file.arrayBuffer()));
+    } else if (name.endsWith('.epub')) {
+      blocks = extractEpub(await file.arrayBuffer());
+    } else if (name.endsWith('.md') || name.endsWith('.markdown')) {
+      blocks = htmlToBlocks(markdownToHtml(await file.text()));
+    } else {                            // .txt and anything else: treat as plain text
+      blocks = textToBlocks(await file.text());
+    }
+    if (!blocks.length) throw new Error('no readable text found in this file');
+    renderBlocks(blocks);
     statusEl.textContent = `loaded “${file.name}”`;
   } catch (err) {
     showError(err);
