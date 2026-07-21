@@ -5,7 +5,7 @@ or paste text, and Loro reads it to you with the voice running **entirely on
 your device** — no cloud, no account, no subscription. Your documents never
 leave the machine.
 
-Built as a teaching project in the Faro lab. The engine is
+The engine is
 [Piper](https://github.com/rhasspy/piper) compiled to WebAssembly
 (via [@mintplex-labs/piper-tts-web](https://github.com/Mintplex-Labs/piper-tts-web));
 the voice is `en_US-lessac-medium`. Installable as a PWA — works in airplane mode.
