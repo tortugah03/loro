@@ -1,8 +1,10 @@
 # Loro 🦜
 
-Offline read-aloud with synchronized highlighting. Load a file (PDF, TXT, MD)
-or paste text, and Loro reads it to you with the voice running **entirely on
-your device** — no cloud, no account, no subscription. Your documents never
+Offline read-aloud with synchronized highlighting — Loro follows along sentence
+by sentence and **word by word** as it speaks. Load a file (EPUB, PDF, Markdown,
+or plain text) or paste text, and Loro reads it to you with the voice running
+**entirely on your device** — no cloud, no account, no subscription. Books,
+articles and notes render as clean formatted documents, and your files never
 leave the machine.
 
 The engine is
