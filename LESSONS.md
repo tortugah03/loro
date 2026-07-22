@@ -330,3 +330,37 @@ for the guardrail.
 `<section>`/`<p>`/`<title>` tags. Sketch how you'd add it. (Answer: one more
 branch in `openFile` that parses the XML and maps its tags to our blocks — you do
 **not** touch `renderBlocks`. That's the payoff of the block model.)
+
+## Lesson 8 — word-by-word highlighting (the last Speechify touch)
+
+The goal: light up each **word** as it's spoken, not just the sentence. The
+catch: Piper hands us a finished audio clip per sentence with **no per-word
+timestamps** — the exact thing we'd need. The browser's own voice (Web Speech)
+*does* fire word `boundary` events, but it isn't reliable offline on iPhone —
+which is why we chose Piper. So the data doesn't exist. What now?
+
+**We estimate.** `estimateWordTimings()` shares a clip's duration among its words,
+weighted by how long each takes to say — a cheap, surprisingly good weight is the
+syllable count (≈ groups of vowels). That gives each word a `[start, end)` slice.
+Then a `requestAnimationFrame` loop (~60×/sec) reads `player.currentTime` and
+lights the word whose slice contains it. Two levels, like Speechify: the sentence
+keeps a soft background, the current word gets a bright one.
+
+**The wisdom is in accepting the estimate.** Perfect word timing would need data
+Piper won't give — or "forced alignment," a rabbit hole into the model's guts. A
+*good-enough* estimate that needs nothing extra beats a perfect one you can't
+have. Knowing when "good enough" is the wise answer — not a compromise — is a
+senior instinct. (It's the same instinct as Lesson 7's "know what NOT to build.")
+
+Two engineering notes worth keeping:
+- The **same generation token** that governs play/pause/stop cancels this loop
+  too. One mechanism for every concurrent loop — no new race to reason about.
+- `currentTime` is *media time*, so the estimate stays correct at any speed: at
+  2×, currentTime advances twice as fast, and the timings are in the same units.
+
+**Exercise 10 (tighten it — or decide not to):** Piper pauses at commas and
+periods, so a word before punctuation actually holds a beat longer than its
+syllables suggest. Add a little weight for trailing punctuation and see if the
+highlight tracks tighter. Then the honest counter-exercise: measure whether it
+was already good enough that the extra code isn't worth it. Sometimes the wise
+result of an experiment is "ship what we had."

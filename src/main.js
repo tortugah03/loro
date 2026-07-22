@@ -99,7 +99,20 @@ function renderBlocks(blocks) {
       sentences.push(s);
       const span = document.createElement('span');
       span.className = 'sentence';
-      span.textContent = s;
+      // Wrap each WORD in its own <span.w> (keeping the spaces between them as
+      // plain text) so the word-level highlighter can light them one at a time.
+      // Splitting with a capturing group keeps the whitespace tokens too.
+      for (const tok of s.split(/(\s+)/)) {
+        if (!tok) continue;
+        if (/\s/.test(tok)) {
+          span.appendChild(document.createTextNode(tok));
+        } else {
+          const w = document.createElement('span');
+          w.className = 'w';
+          w.textContent = tok;
+          span.appendChild(w);
+        }
+      }
       // Click a sentence to start reading from there — Speechify does this too.
       span.onclick = () => { stop(); unlockAudio(); playFrom(i); };
       el.appendChild(span);
@@ -406,6 +419,7 @@ async function playFrom(start) {
         player.src = url;
         player.playbackRate = SPEEDS[speedIdx];
         await player.play();
+        startWordHighlight(readerEl.querySelectorAll('.sentence')[i], gen);
         await new Promise(res => { player.onended = res; player.onpause = res; });
       } finally {
         URL.revokeObjectURL(url);      // tidy up even if play() throws
@@ -443,6 +457,27 @@ function unlockAudio() {
   player.play().catch(() => {}).finally(() => URL.revokeObjectURL(url));
 }
 
+// ---- Part D: word-level timing (estimated) ----
+// Piper hands us a finished audio clip per sentence — with NO per-word
+// timestamps. So we ESTIMATE: split the sentence into words and share the clip's
+// duration among them, weighted by how long each word takes to say. A cheap,
+// surprisingly good weight is the syllable count (≈ groups of vowels). Not
+// perfect, but for reading it feels right — and it needs nothing Piper won't give.
+function syllables(word) {
+  const m = word.toLowerCase().match(/[aeiouy]+/g);
+  return m ? m.length : 1;               // every word is at least one beat
+}
+function estimateWordTimings(words, duration) {
+  const weights = words.map(syllables);
+  const total = weights.reduce((a, b) => a + b, 0) || 1;
+  let t = 0;
+  return weights.map((w) => {
+    const start = t;
+    t += (w / total) * duration;         // this word's share of the clip
+    return { start, end: t };
+  });
+}
+
 function highlight(i) {
   // Sentences now live INSIDE paragraph blocks, so we can't index children
   // directly — we grab every .sentence span in document order (which matches
@@ -450,6 +485,43 @@ function highlight(i) {
   const spans = readerEl.querySelectorAll('.sentence');
   spans.forEach((el, j) => el.classList.toggle('speaking', j === i));
   spans[i]?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+
+// The word-level highlighter. Once a sentence's clip is playing we know its
+// duration, so we estimate each word's slice and — ~60×/sec via
+// requestAnimationFrame — light up the word that `player.currentTime` sits in.
+// It stops itself when the clip ends/pauses, or when a newer loop takes the
+// ticket (generation): the same one mechanism that governs every other loop.
+function startWordHighlight(sentenceEl, gen) {
+  if (!sentenceEl) return;
+  // clear any word left lit from a previous clip / a pause-then-resume
+  readerEl.querySelectorAll('.word-speaking').forEach(el => el.classList.remove('word-speaking'));
+
+  const wordEls = [...sentenceEl.querySelectorAll('.w')];
+  if (!wordEls.length) return;
+  const words = wordEls.map(el => el.textContent);
+  let timings = null, wi = -1;
+
+  const tick = () => {
+    if (generation !== gen) return;              // a newer loop replaced me — stop() will clear
+    // duration is unknown until the clip's metadata loads; wait for a real value
+    if (!timings && isFinite(player.duration) && player.duration > 0) {
+      timings = estimateWordTimings(words, player.duration);
+    }
+    if (timings) {
+      const t = player.currentTime;
+      let idx = Math.max(wi, 0);
+      while (idx + 1 < timings.length && t >= timings[idx + 1].start) idx++;
+      if (idx !== wi) {
+        if (wi >= 0) wordEls[wi].classList.remove('word-speaking');
+        wordEls[idx].classList.add('word-speaking');
+        wi = idx;
+      }
+    }
+    if (!player.paused && !player.ended) requestAnimationFrame(tick);
+    else if (wi >= 0) wordEls[wi].classList.remove('word-speaking');   // clean up at clip end
+  };
+  requestAnimationFrame(tick);
 }
 
 // Pause keeps `current` (resume restarts the sentence — by design);
@@ -464,7 +536,8 @@ function pause() {
 
 function stop() {
   pause();
-  readerEl.querySelectorAll('.sentence').forEach(el => el.classList.remove('speaking'));
+  readerEl.querySelectorAll('.speaking, .word-speaking')
+    .forEach(el => el.classList.remove('speaking', 'word-speaking'));
 }
 
 // ---- 4. reading real files ----

@@ -100,6 +100,11 @@ button:disabled { opacity: 0.5; cursor: wait; }
 #reader .sentence { border-radius: 4px; transition: background 0.15s; cursor: pointer; }
 #reader .sentence.speaking { background: var(--highlight); }
 
+/* Word-level highlight (Part D): the sentence keeps its soft sun-patch; the
+   word being spoken gets a brighter one, its timing ESTIMATED from the clip. */
+#reader .w { border-radius: 3px; transition: background 0.1s, color 0.1s; }
+#reader .w.word-speaking { background: var(--accent); color: #fff; }
+
 /* The player bar */
 #controls {
   position: fixed;

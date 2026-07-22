@@ -55,7 +55,7 @@ try {
         document.getElementById('status').textContent.includes(`loaded “${f}”`),
         { timeout: 15000 }, file);
     } catch { problems.push(`file load: ${file} never reached "loaded" status`); }
-    const spans = await page.evaluate(() => document.querySelectorAll('#reader span').length);
+    const spans = await page.evaluate(() => document.querySelectorAll('#reader .sentence').length);
     if (spans < minSpans) problems.push(`file load: ${file} produced ${spans} sentences (< ${minSpans})`);
 
     // Markdown must render as structure, not read its own syntax aloud:
@@ -88,12 +88,20 @@ try {
     { timeout: 240000 });                      // first run downloads the ~64 MB voice
 
   await page.click('#play-btn');
-  // as soon as playback starts, click the LAST sentence — the gesture that
-  // used to spawn a second reading loop racing the first (Jester finding #1)
   await page.waitForFunction(
     () => document.getElementById('status').textContent.startsWith('sentence'),
     { timeout: 60000 });
-  await page.evaluate(() => document.querySelectorAll('#reader span')[2].click());
+
+  // Part D: as the clip plays, a word should light up (.w.word-speaking)
+  try {
+    await page.waitForFunction(
+      () => document.querySelector('#reader .w.word-speaking') !== null,
+      { timeout: 15000 });
+  } catch { problems.push('word highlight: no .w.word-speaking appeared during playback'); }
+
+  // as soon as playback continues, click the LAST sentence — the gesture that
+  // used to spawn a second reading loop racing the first (Jester finding #1)
+  await page.evaluate(() => document.querySelectorAll('#reader .sentence')[2].click());
 
   // success = the reader jumps to sentence 3, finishes it, and the button
   // resets — exactly one loop surviving, no console errors along the way
