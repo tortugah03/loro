@@ -364,3 +364,52 @@ syllables suggest. Add a little weight for trailing punctuation and see if the
 highlight tracks tighter. Then the honest counter-exercise: measure whether it
 was already good enough that the extra code isn't worth it. Sometimes the wise
 result of an experiment is "ship what we had."
+
+## Lesson 9 — tuning the sync, and the wisdom of stopping
+
+We chased word-sync from "good" to "great," and every step was earned by
+*measuring*, not guessing:
+
+- **Read the waveform, not just the text.** The syllable estimate had a ceiling.
+  So we decoded each clip and found where speech actually is — real Piper clips
+  are ~20% silence (leading padding + comma/period pauses). Placing words on the
+  *speech* (holding through the pauses) beat any text-only guess. The data was in
+  the audio the whole time.
+- **Finer isn't automatically better.** We tried detecting smaller pauses; the
+  measurement caught it *over-splitting* on stop-consonants (the hard "p" in
+  "parrot" faked a 60ms pause). We dialed it back. "Tried it, the data said no"
+  is a real result.
+- **A consistent lag is just an offset.** The highlight trailed the voice by a
+  fixed amount, so we added a look-ahead and let the user tune it by ear
+  (`?lead=`). 150 ms nailed the iPhone.
+- **Don't trust a clock that lies.** iOS's `currentTime` freezes at 0 on the
+  first cold clip, then jumps — sticking the highlight on word 1, then leaping it
+  to the end. Fix: run our own wall-clock timer, and only re-sync to
+  `currentTime` when it *agrees* with us (i.e. when it's actually ticking).
+
+**Instrument the thing you can't see — twice.** On the iPhone (which we can't run
+here) we shipped a URL-gated on-screen readout (`?diag=1`: pos/ct/word/fps/src);
+Dani read it back and it proved the audio analysis runs on iOS and caught the
+`currentTime` freeze. On the desktop we drove his *actual* Chromium and recorded
+the timeline — which caught the real monster: **`fps=0` for 2.3 seconds.** The
+whole main thread was freezing.
+
+**The one root cause under everything.** The voice engine synthesizes the *next*
+sentence on the **main thread**, so building it freezes the highlight for as long
+as it takes. That single fact explained *all* the ghosts: the "stuck first read"
+(nothing cached yet), why "pause+play fixes it" (cached = no synthesis = no
+freeze), and why it's "worse with files" (long sentences take longer to build).
+One cause, many symptoms — chase the mechanism, not each symptom.
+
+**And then we stopped.** The real fix — moving synthesis into a Web Worker — is
+correct but big, and risky to a build we fought hard to get working on iOS. The
+*mission* was: works on the iPhone, offline, reads files aloud with highlighting.
+It does. Ripping out the working engine to polish desktop sync would trade a sure
+thing for a corner that isn't the goal. So we documented the cause and the fix,
+and shipped what works. **Knowing when to stop is the same muscle as knowing what
+to build.**
+
+**Exercise 11 (someday, if ever):** move `session.predict()` into a Web Worker
+so synthesis never blocks the main thread. That kills the whole family of
+freezes — on every platform, first play or tenth. It's written down here on
+purpose: a known cause with a known fix is not an open wound. It's a choice.

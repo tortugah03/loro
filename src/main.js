@@ -38,6 +38,7 @@ let session = null;  // one TtsSession, created on first use, then reused
 // ---- state: everything the app needs to remember between clicks ----
 let sentences = [];      // the text, split into sentences
 let audioCache = [];     // one synthesis PROMISE per sentence (see synth())
+let wordStartsCache = []; // one word-timings PROMISE per sentence (see getWordStarts)
 let current = -1;        // index of the sentence being spoken, -1 = none
 let playing = false;
 let speedIdx = 0;
@@ -52,6 +53,25 @@ let generation = 0;
 // ---- grab the page elements once ----
 const $ = (id) => document.getElementById(id);
 const readerEl = $('reader'), statusEl = $('status');
+
+// Diagnostic readout, shown ONLY when the URL has ?diag=1 — so we can see, on a
+// real device we can't run here, whether word timing uses the audio analysis or
+// the fallback estimate, plus the frame rate. Invisible in normal use.
+const DIAG = new URLSearchParams(location.search).has('diag');
+let _lastDecodeErr = '';
+let diagEl = null;
+if (DIAG) {
+  diagEl = document.createElement('div');
+  diagEl.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:9999;background:#000;color:#0f0;font:12px/1.4 monospace;padding:4px 8px;white-space:pre-wrap;';
+  addEventListener('DOMContentLoaded', () => document.body.appendChild(diagEl));
+}
+const setDiag = (t) => { if (diagEl) diagEl.textContent = t; };
+
+// Look-ahead: light each word this many seconds EARLY, to cancel the small lag
+// between the audio position and what the ear perceives. Tunable live via
+// ?lead=<ms> (e.g. ?lead=200) so it can be dialed in on the real device.
+const _leadParam = parseInt(new URLSearchParams(location.search).get('lead'), 10);
+const LEAD = (Number.isFinite(_leadParam) ? _leadParam : 150) / 1000;
 
 // ---- 1. loading text into the reader ----
 // Intl.Segmenter is the browser's built-in sentence splitter — but Jester
@@ -121,6 +141,7 @@ function renderBlocks(blocks) {
   }
 
   audioCache = new Array(sentences.length);
+  wordStartsCache = new Array(sentences.length);
   current = -1;
   readerEl.hidden = false;
   $('controls').hidden = false;
@@ -410,16 +431,21 @@ async function playFrom(start) {
       const wav = await synth(i);
       if (generation !== gen) return;
 
-      // While this sentence plays, quietly synthesize the NEXT one so the
-      // voice never pauses between sentences. (The classic "prefetch" trick.)
-      if (i + 1 < sentences.length) synth(i + 1).catch(() => {});
+      // While this sentence plays, quietly synthesize the NEXT one AND analyze its
+      // audio for word timings — so both are ready with no pause or catch-up lag.
+      if (i + 1 < sentences.length) synth(i + 1).then(w => getWordStarts(i + 1, w)).catch(() => {});
+
+      // Make sure THIS sentence's word timings are ready before audio starts, so
+      // the highlight locks on from the first word (cache hit = instant).
+      const starts = await getWordStarts(i, wav);
+      if (generation !== gen) return;
 
       const url = URL.createObjectURL(wav);
       try {
         player.src = url;
         player.playbackRate = SPEEDS[speedIdx];
         await player.play();
-        startWordHighlight(readerEl.querySelectorAll('.sentence')[i], gen);
+        startWordHighlight(readerEl.querySelectorAll('.sentence')[i], starts, gen);
         await new Promise(res => { player.onended = res; player.onpause = res; });
       } finally {
         URL.revokeObjectURL(url);      // tidy up even if play() throws
@@ -444,6 +470,9 @@ let unlocked = false;
 function unlockAudio() {
   if (unlocked) return;
   unlocked = true;
+  // Wake the decode engine inside the user's tap — iOS keeps a freshly-made
+  // AudioContext suspended, which can make the first clip's analysis cold.
+  try { getAudioCtx().resume?.(); } catch {}
   // 44-byte WAV header + 4 bytes of silence, built right here in JS.
   const h = new DataView(new ArrayBuffer(48));
   const w = (o, s) => [...s].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
@@ -467,8 +496,19 @@ function syllables(word) {
   const m = word.toLowerCase().match(/[aeiouy]+/g);
   return m ? m.length : 1;               // every word is at least one beat
 }
+
+// A word takes LONGER when Piper pauses after it: a short beat at a mid-sentence
+// break (comma, dash…), a longer one at the end of a clause (. ! ?). We fold that
+// pause into the word's weight so its highlight lingers over the pause instead of
+// the next word lighting up early. (Exercise 10 — judge the result by ear.)
+function wordWeight(word) {
+  let w = syllables(word);
+  if (/[,;:—–]$/.test(word)) w += 1;     // mid-sentence pause
+  if (/[.!?…]$/.test(word)) w += 1;      // end-of-clause pause
+  return w;
+}
 function estimateWordTimings(words, duration) {
-  const weights = words.map(syllables);
+  const weights = words.map(wordWeight);
   const total = weights.reduce((a, b) => a + b, 0) || 1;
   let t = 0;
   return weights.map((w) => {
@@ -476,6 +516,106 @@ function estimateWordTimings(words, duration) {
     t += (w / total) * duration;         // this word's share of the clip
     return { start, end: t };
   });
+}
+
+// One reusable AudioContext, only for DECODING clips (never plays through it —
+// the <audio> element does the sound). Created lazily; decoding works even while
+// the context is suspended, so no user-gesture dance is needed.
+let audioCtx = null;
+const getAudioCtx = () => (audioCtx ??= new (window.AudioContext || window.webkitAudioContext)());
+
+// The accurate word timings: LOOK AT THE AUDIO. Measured on real Piper clips,
+// ~20% of a clip is silence — leading padding plus the pauses Piper takes at
+// commas/periods. We find where speech actually is, then place words onto the
+// speech only, so the highlight holds still during a pause instead of drifting.
+// Returns an array of word START times (seconds), or null if analysis fails
+// (caller falls back to the text-only estimate).
+async function speechWordStarts(wavBlob, words) {
+  try {
+    const audio = await getAudioCtx().decodeAudioData((await wavBlob.arrayBuffer()).slice(0));
+    const sr = audio.sampleRate, data = audio.getChannelData(0);
+    const W = Math.max(1, Math.floor(sr * 0.02));     // 20 ms analysis window
+    const winS = W / sr;
+
+    // amplitude envelope (RMS per window)
+    const env = [];
+    for (let i = 0; i < data.length; i += W) {
+      let s = 0, n = 0;
+      for (let j = i; j < i + W && j < data.length; j++) { s += data[j] * data[j]; n++; }
+      env.push(Math.sqrt(s / n));
+    }
+    let peak = 0; for (const e of env) if (e > peak) peak = e;
+    if (peak <= 0) return null;
+    const thr = peak * 0.10;                           // 10% of peak ≈ "is this speech?"
+
+    // Group "loud" windows into speech segments. Tuned on real Piper clips: a
+    // more sensitive threshold (10%) catches shallow real pauses, but we still
+    // BRIDGE gaps < 100 ms — measurement showed those are stop-consonants inside
+    // words (the hard "p" in parrot), not pauses, and splitting on them adds
+    // jitter. Blips < 40 ms are dropped as noise. Net: real pauses ≥ ~100 ms
+    // survive as anchors; fake ones don't.
+    const MERGE_WIN = 5;    // 100 ms — shorter gaps are bridged (same word)
+    const MIN_SEG_WIN = 2;  // 40 ms — shorter "speech" is noise, discarded
+    const segs = [];
+    for (let i = 0; i < env.length; i++) {
+      if (env[i] > thr) {
+        const last = segs[segs.length - 1];
+        if (last && i - last.endWin < MERGE_WIN) last.endWin = i + 1;
+        else segs.push({ startWin: i, endWin: i + 1 });
+      }
+    }
+    const kept = segs.filter(s => s.endWin - s.startWin >= MIN_SEG_WIN);
+    if (!kept.length) return null;
+    const speech = kept.map(s => ({ start: s.startWin * winS, end: s.endWin * winS }));
+    const speechTotal = speech.reduce((a, s) => a + (s.end - s.start), 0) || 1;
+
+    // map a position in "speech-time" (silence removed) back to REAL clip time
+    const toReal = (x) => {
+      let acc = 0;
+      for (const s of speech) {
+        const len = s.end - s.start;
+        if (x <= acc + len) return s.start + (x - acc);
+        acc += len;
+      }
+      return speech[speech.length - 1].end;
+    };
+
+    // spread words across the speech by weight; each word's start is real time
+    const weights = words.map(wordWeight);
+    const wTotal = weights.reduce((a, b) => a + b, 0) || 1;
+    let cum = 0;
+    const starts = weights.map((w) => {
+      const start = toReal((cum / wTotal) * speechTotal);
+      cum += w;
+      return start;
+    });
+    starts.segs = speech.length;                        // diagnostic: how many speech runs
+    return starts;
+  } catch (e) {
+    _lastDecodeErr = (e && e.message) || String(e);     // diagnostic: WHY audio failed on this device
+    return null;                                        // decode unsupported → fall back to estimate
+  }
+}
+
+// Compute (once, cached) the word-start times for sentence i from its clip.
+// Called during prefetch so the timings are READY before the clip plays — that's
+// what removes the "catch-up" lag at the start of a sentence. Returns a promise
+// resolving to an array of starts, or null (→ caller uses the text estimate).
+function getWordStarts(i, wav) {
+  wordStartsCache[i] ??= (async () => {
+    const sentEl = readerEl.querySelectorAll('.sentence')[i];
+    const words = sentEl ? [...sentEl.querySelectorAll('.w')].map(el => el.textContent) : [];
+    return words.length ? await speechWordStarts(wav, words) : null;
+  })().catch(() => null);
+  return wordStartsCache[i];
+}
+
+// Warm the FIRST sentence as soon as the voice is ready — synthesize it and
+// analyze its timing now — so the very first Play is a cache hit, as smooth as a
+// resume. The first sentence is the ONLY one nothing runs before, so without
+// this it alone cold-starts (it lagged; a pause+play "fixed" it by warming).
+function prewarmFirst() {
+  if (session && sentences.length) synth(0).then(w => getWordStarts(0, w)).catch(() => {});
 }
 
 function highlight(i) {
@@ -492,30 +632,49 @@ function highlight(i) {
 // requestAnimationFrame — light up the word that `player.currentTime` sits in.
 // It stops itself when the clip ends/pauses, or when a newer loop takes the
 // ticket (generation): the same one mechanism that governs every other loop.
-function startWordHighlight(sentenceEl, gen) {
+function startWordHighlight(sentenceEl, starts, gen) {
   if (!sentenceEl) return;
   // clear any word left lit from a previous clip / a pause-then-resume
   readerEl.querySelectorAll('.word-speaking').forEach(el => el.classList.remove('word-speaking'));
 
   const wordEls = [...sentenceEl.querySelectorAll('.w')];
   if (!wordEls.length) return;
-  const words = wordEls.map(el => el.textContent);
-  let timings = null, wi = -1;
+
+  // `starts` is the audio-derived array, already resolved (computed at prefetch).
+  // If it's null (audio analysis failed), fall back to the text estimate once the
+  // clip's duration is known — so a word always lights up.
+  let resolved = starts, wi = -1, lastFrame = performance.now();
+  let posBase = null, wallBase = 0;              // our own playback clock (see below)
 
   const tick = () => {
     if (generation !== gen) return;              // a newer loop replaced me — stop() will clear
-    // duration is unknown until the clip's metadata loads; wait for a real value
-    if (!timings && isFinite(player.duration) && player.duration > 0) {
-      timings = estimateWordTimings(words, player.duration);
+    if (!resolved && isFinite(player.duration) && player.duration > 0) {
+      resolved = estimateWordTimings(wordEls.map(el => el.textContent), player.duration).map(t => t.start);
     }
-    if (timings) {
-      const t = player.currentTime;
+    if (resolved) {
+      // iOS cold-start bug: on the FIRST clip, player.currentTime can freeze at 0
+      // while the audio really plays, then jump to the end — which stuck the
+      // highlight on word 1, then leapt it to the last word. So we run a wall-clock
+      // timer (advancing at playbackRate) and only re-sync to currentTime when it
+      // AGREES with us — i.e. when it's actually ticking. Smooth through the freeze,
+      // exact once currentTime is healthy.
+      const ct = player.currentTime, rate = player.playbackRate || 1, nowMs = performance.now();
+      if (posBase === null) { posBase = ct; wallBase = nowMs; }
+      let pos = posBase + (nowMs - wallBase) / 1000 * rate;
+      if (ct > 0 && Math.abs(ct - pos) < 0.4) { posBase = ct; wallBase = nowMs; pos = ct; }
+
+      const t = pos + LEAD;                        // look ahead to cancel the lag
       let idx = Math.max(wi, 0);
-      while (idx + 1 < timings.length && t >= timings[idx + 1].start) idx++;
+      while (idx + 1 < resolved.length && t >= resolved[idx + 1]) idx++;
       if (idx !== wi) {
         if (wi >= 0) wordEls[wi].classList.remove('word-speaking');
         wordEls[idx].classList.add('word-speaking');
         wi = idx;
+      }
+      if (DIAG) {
+        const now = performance.now(), fps = 1000 / (now - lastFrame); lastFrame = now;
+        setDiag(`pos=${pos.toFixed(2)} ct=${ct.toFixed(2)} dur=${(player.duration || 0).toFixed(2)}  word ${idx + 1}/${resolved.length}  fps=${fps.toFixed(0)}  lead=${(LEAD * 1000).toFixed(0)}ms\n`
+          + `src=${starts ? 'AUDIO segs=' + starts.segs : 'ESTIMATE' + (_lastDecodeErr ? ' — decode failed: ' + _lastDecodeErr : '')}`);
       }
     }
     if (!player.paused && !player.ended) requestAnimationFrame(tick);
@@ -579,6 +738,7 @@ async function openFile(file) {
     if (!blocks.length) throw new Error('no readable text found in this file');
     renderBlocks(blocks);
     statusEl.textContent = `loaded “${file.name}”`;
+    prewarmFirst();                 // warm the first sentence if the voice is ready
   } catch (err) {
     showError(err);
   }
@@ -593,6 +753,7 @@ $('load-btn').onclick = async () => {
   try {
     await ensureVoice();
     statusEl.textContent = 'voice ready';
+    prewarmFirst();                 // make the first Play a warm cache hit
   } catch (err) {
     showError(err);
   } finally {
@@ -627,6 +788,7 @@ $('voice-btn').onclick = async () => {
   stop();
   current = -1;
   audioCache = new Array(sentences.length);
+  wordStartsCache = new Array(sentences.length);
   voiceReady = null;
   session = null;
   try {
